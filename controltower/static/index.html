@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kestrel Control Tower</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <strong>Kestrel Control Tower</strong>
+    <span class="muted" id="asof">loading…</span>
+  </div>
+  <div class="controls">
+    <label>View
+      <select id="region"><option value="">All India</option></select>
+    </label>
+    <div class="seg" id="period" role="group" aria-label="Period for rankings">
+      <button data-p="quarter" class="on">Quarter</button>
+      <button data-p="month">Month</button>
+      <button data-p="week">Week</button>
+    </div>
+    <span id="sources" class="sources"></span>
+  </div>
+</header>
+
+<main>
+  <section class="ask card">
+    <form id="askform">
+      <input id="q" type="text" autocomplete="off" maxlength="1000"
+             placeholder="Ask anything, e.g. why did fill rate drop in the West last week?">
+      <button type="submit">Ask</button>
+    </form>
+    <div id="suggest" class="chips"></div>
+    <div id="answer" hidden></div>
+  </section>
+
+  <section>
+    <h2 id="qtitle">This quarter</h2>
+    <div id="tiles" class="tiles"></div>
+    <p class="note" id="tilenote"></p>
+  </section>
+
+  <section>
+    <h2>Needs attention</h2>
+    <div id="alerts" class="alerts"></div>
+  </section>
+
+  <section>
+    <h2>Service <span class="muted small" id="svcperiod"></span></h2>
+    <div class="grid2">
+      <div class="card">
+        <h3>Weekly fill rate and on-time</h3>
+        <div id="trend"></div>
+      </div>
+      <div class="card">
+        <h3>By region</h3>
+        <div id="worst-region"></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="tabs" id="worsttabs">
+        <button data-d="outlet" class="on">Worst outlets</button>
+        <button data-d="route">Worst routes</button>
+        <button data-d="warehouse">Warehouses</button>
+      </div>
+      <div id="worst"></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Cold chain</h2>
+    <div class="grid2">
+      <div class="card"><h3>Chilled deliveries by month</h3><div id="cold"></div></div>
+      <div class="card"><h3>Near-expiry stock, latest snapshot</h3><div id="expiry"></div></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Money</h2>
+    <div class="grid2">
+      <div class="card"><h3>Freight cost per delivered case</h3><div id="freight"></div></div>
+      <div class="card"><h3>Returns and credit notes by category</h3><div id="returns"></div></div>
+    </div>
+    <div class="card"><h3>Carrier leakage this quarter</h3><div id="carriers"></div></div>
+  </section>
+
+  <section>
+    <h2>Price position <span class="muted small">shelf price vs Kestrel MRP</span></h2>
+    <div class="card"><div id="price"></div></div>
+    <div class="card"><h3>Listings above MRP</h3><div id="abovemrp"></div></div>
+  </section>
+
+  <section>
+    <h2>Data quality register</h2>
+    <p class="note">What we found in the source data and what the numbers above do about it.
+      Counts are recomputed on every build.</p>
+    <div class="card"><div id="dq"></div></div>
+  </section>
+</main>
+<footer class="muted small">Numbers come from build/control_tower.db, derived read-only from
+  kestrel_ops.db, BazaarPulse and the partner API. Definitions: see DECISIONS.md.</footer>
+<script src="/static/app.js"></script>
+</body>
+</html>
