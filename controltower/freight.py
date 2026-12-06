@@ -201,7 +201,27 @@ def build_fact(con: sqlite3.Connection) -> None:
     LEFT JOIN dim_warehouse w ON w.warehouse_code = f.warehouse_code
     LEFT JOIN dim_region r ON r.region_code = w.region_code;
     """)
+    build_region_share(con)
     con.commit()
+
+
+def build_region_share(con: sqlite3.Connection) -> None:
+    """Invoices carry a warehouse and a route but nothing that identifies a region: routes serve
+    outlets in 3-4 regions, a warehouse ships ~80% of its cases outside its home region, and
+    invoice route codes agree with the route master's warehouse only at chance level. So each
+    warehouse's freight for a fiscal quarter is allocated to sales regions in proportion to the
+    cases that warehouse delivered to each region in that quarter. Region freight per case is
+    therefore a mix of warehouse rates, not a measured per-region cost."""
+    con.executescript("""
+    DROP TABLE IF EXISTS freight_region_share;
+    CREATE TABLE freight_region_share AS
+    WITH d AS (SELECT fiscal_quarter, warehouse_code, region_code, SUM(delivered_cases) AS cases
+               FROM fact_order WHERE delivery_id IS NOT NULL GROUP BY 1, 2, 3)
+    SELECT fiscal_quarter, warehouse_code, region_code, cases AS delivered_cases,
+           cases / SUM(cases) OVER (PARTITION BY fiscal_quarter, warehouse_code) AS share
+    FROM d;
+    CREATE INDEX ix_frs ON freight_region_share(fiscal_quarter, warehouse_code, region_code);
+    """)
 
 
 def main():

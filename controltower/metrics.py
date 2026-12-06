@@ -14,6 +14,26 @@ from . import config as C
 
 REGION_CITIES = {"WST": ("Mumbai",), "STH": ("Bengaluru", "Chennai"), "NTH": ("Delhi",),
                  "EST": (), "CEN": ()}
+PRICE_FALLBACK_NOTE = ("BazaarPulse has no cities in this region (it covers Mumbai, Bengaluru, "
+                       "Chennai and Delhi); showing all-India prices.")
+
+
+def _price_cities(region):
+    """Cities to filter BazaarPulse to, and a note when the region has none and we fall back."""
+    if not region:
+        return None, None
+    cities = REGION_CITIES.get(region) or None
+    return cities, (None if cities else PRICE_FALLBACK_NOTE)
+
+
+def _freight_from(region):
+    """FROM clause and weight for freight invoices. All-India: every invoice at weight 1.
+    Region: each invoice weighted by its warehouse's share of delivered cases to that region
+    in that quarter (see freight.build_region_share)."""
+    if not region:
+        return "fact_freight_invoice f", "1.0", ()
+    return ("fact_freight_invoice f JOIN freight_region_share s ON s.fiscal_quarter = f.fiscal_quarter "
+            "AND s.warehouse_code = f.warehouse_code AND s.region_code = ?"), "s.share", (region,)
 
 
 def periods(as_of: str = C.AS_OF_DATE) -> dict:
@@ -97,21 +117,25 @@ def headline(con, region=None, as_of=C.AS_OF_DATE):
         dv, cn = money["dispatch_value_inr"] or 0, money["credit_notes_inr"] or 0
         money["returns_pct_of_dispatch"] = round(100 * cn / dv, 3) if dv else None
         out[key] = {"fiscal_quarter": fq, **svc, **cold, **money}
-    out["freight_per_case"] = freight_per_case_total(con, p["quarter"], p["ly_quarter"])
+    out["freight_per_case"] = freight_per_case_total(con, p["quarter"], p["ly_quarter"], region)
     out["near_expiry"] = near_expiry_latest(con, region)
     out["price_gap"] = price_gap_summary(con, region)
     return {"periods": p, "region": region, **out}
 
 
-def freight_per_case_total(con, fq, ly_fq):
+def freight_per_case_total(con, fq, ly_fq, region=None):
     if not _has_table(con, "fact_freight_invoice"):
         return None
-    res = {}
+    if region and not _has_table(con, "freight_region_share"):
+        return None
+    frm, w, fp = _freight_from(region)
+    rc, rp = _region_clause(region)
+    res = {"allocated": bool(region)}
     for k, q in (("current", fq), ("ly", ly_fq)):
-        r = _rows(con, """SELECT
-            (SELECT SUM(billed_inr) FROM fact_freight_invoice WHERE fiscal_quarter = ?) AS billed,
+        r = _rows(con, f"""SELECT
+            (SELECT SUM(f.billed_inr * {w}) FROM {frm} WHERE f.fiscal_quarter = ?) AS billed,
             (SELECT SUM(delivered_cases) FROM fact_order WHERE delivery_id IS NOT NULL
-               AND fiscal_quarter = ?) AS cases""", (q, q))[0]
+               AND fiscal_quarter = ?{rc}) AS cases""", (*fp, q, q, *rp))[0]
         res[k] = round(r["billed"] / r["cases"], 2) if r["billed"] and r["cases"] else None
     return res
 
@@ -132,15 +156,15 @@ def near_expiry_latest(con, region=None):
 def price_gap_summary(con, region=None):
     if not _has_table(con, "fact_competitor_price"):
         return None
-    cities = REGION_CITIES.get(region) if region else None
-    if region and not cities:
-        return {"note": "BazaarPulse does not cover this region's cities"}
+    cities, note = _price_cities(region)
     cc = f" AND city IN ({','.join('?' * len(cities))})" if cities else ""
-    return _rows(con, f"""SELECT COUNT(*) AS listings,
+    r = _rows(con, f"""SELECT COUNT(*) AS listings,
           ROUND(AVG(gap_vs_mrp_pct), 1) AS avg_gap_vs_mrp_pct,
           SUM(shelf_price_inr > kestrel_mrp_inr) AS listings_above_mrp,
           MAX(last_seen) AS latest_observation
         FROM fact_competitor_price WHERE product_id IS NOT NULL{cc}""", cities or ())[0]
+    r["note"] = note
+    return r
 
 
 def worst(con, dim, period="quarter", region=None, as_of=C.AS_OF_DATE, limit=10):
@@ -222,40 +246,44 @@ def money(con, region=None, as_of=C.AS_OF_DATE):
                 ORDER BY r2.v DESC LIMIT 1) AS leading_reason
         FROM r JOIN d USING(category) GROUP BY r.category ORDER BY credit_value_inr DESC""",
                            (p["quarter"], *rp, p["quarter"], *rp))
-    out = {"returns_by_category": returns_by_cat, "freight_by_warehouse": None, "carriers": None}
-    if _has_table(con, "fact_freight_invoice"):
-        out["freight_by_warehouse"] = _rows(con, """
-            WITH f AS (SELECT warehouse_code, SUM(billed_inr) b FROM fact_freight_invoice
-                       WHERE fiscal_quarter = ? GROUP BY 1),
+    out = {"returns_by_category": returns_by_cat, "freight_by_warehouse": None, "carriers": None,
+           "freight_allocated": bool(region)}
+    if _has_table(con, "fact_freight_invoice") and (not region or _has_table(con, "freight_region_share")):
+        frm, w, fp = _freight_from(region)
+        # In a region view a warehouse's billed amount and cases are that region's share of them,
+        # so per-case stays the warehouse's rate and the totals add up across regions.
+        out["freight_by_warehouse"] = _rows(con, f"""
+            WITH f AS (SELECT f.warehouse_code, SUM(f.billed_inr * {w}) b FROM {frm}
+                       WHERE f.fiscal_quarter = ? GROUP BY 1),
                  d AS (SELECT warehouse_code, SUM(delivered_cases) c, SUM(dispatch_value_inr) v
-                       FROM fact_order WHERE delivery_id IS NOT NULL AND fiscal_quarter = ? GROUP BY 1),
-                 ly AS (SELECT f.warehouse_code, SUM(f.billed_inr) / (SELECT SUM(delivered_cases)
-                          FROM fact_order o WHERE o.delivery_id IS NOT NULL AND o.fiscal_quarter = ?
-                          AND o.warehouse_code = f.warehouse_code) AS per_case_ly
-                        FROM fact_freight_invoice f WHERE f.fiscal_quarter = ? GROUP BY 1)
+                       FROM fact_order WHERE delivery_id IS NOT NULL AND fiscal_quarter = ?{rc} GROUP BY 1),
+                 lyf AS (SELECT f.warehouse_code, SUM(f.billed_inr * {w}) b FROM {frm}
+                         WHERE f.fiscal_quarter = ? GROUP BY 1),
+                 lyd AS (SELECT warehouse_code, SUM(delivered_cases) c FROM fact_order
+                         WHERE delivery_id IS NOT NULL AND fiscal_quarter = ?{rc} GROUP BY 1)
             SELECT warehouse_code, w.warehouse_name, ROUND(f.b, 0) AS billed_inr, ROUND(d.c, 0) AS delivered_cases,
-                   ROUND(f.b / d.c, 2) AS freight_per_case_inr, ROUND(ly.per_case_ly, 2) AS per_case_ly_inr,
+                   ROUND(f.b / d.c, 2) AS freight_per_case_inr, ROUND(lyf.b / lyd.c, 2) AS per_case_ly_inr,
                    ROUND(100.0 * f.b / d.v, 2) AS freight_pct_of_dispatch
             FROM f JOIN d USING(warehouse_code) JOIN dim_warehouse w USING(warehouse_code)
-            LEFT JOIN ly USING(warehouse_code)
+            LEFT JOIN lyf USING(warehouse_code) LEFT JOIN lyd USING(warehouse_code)
             ORDER BY freight_per_case_inr DESC""",
-                                           (p["quarter"], p["quarter"], p["ly_quarter"], p["ly_quarter"]))
-        out["carriers"] = _rows(con, """SELECT carrier_name, COUNT(*) AS invoices,
-              ROUND(SUM(billed_inr), 0) AS billed_inr,
-              ROUND(SUM(CASE WHEN status = 'DISPUTED' THEN billed_inr END), 0) AS disputed_inr,
-              ROUND(SUM(detention_inr), 0) AS detention_inr,
-              ROUND(SUM(surcharge_over_index_inr), 0) AS surcharge_over_index_inr,
-              SUM(reefer_claim_by_non_reefer_carrier) AS reefer_claims_non_reefer_carrier,
-              SUM(carrier_outside_regions) AS invoices_outside_contracted_regions
-            FROM fact_freight_invoice WHERE fiscal_quarter = ?
-            GROUP BY carrier_name ORDER BY billed_inr DESC""", (p["quarter"],))
+            (*fp, p["quarter"], p["quarter"], *rp, *fp, p["ly_quarter"], p["ly_quarter"], *rp))
+        out["carriers"] = _rows(con, f"""SELECT f.carrier_name, ROUND(SUM({w}), 0) AS invoices,
+              ROUND(SUM(f.billed_inr * {w}), 0) AS billed_inr,
+              ROUND(SUM(CASE WHEN f.status = 'DISPUTED' THEN f.billed_inr * {w} END), 0) AS disputed_inr,
+              ROUND(SUM(f.detention_inr * {w}), 0) AS detention_inr,
+              ROUND(SUM(f.surcharge_over_index_inr * {w}), 0) AS surcharge_over_index_inr,
+              ROUND(SUM(f.reefer_claim_by_non_reefer_carrier * {w}), 0) AS reefer_claims_non_reefer_carrier,
+              ROUND(SUM(f.carrier_outside_regions * {w}), 0) AS invoices_outside_contracted_regions
+            FROM {frm} WHERE f.fiscal_quarter = ?
+            GROUP BY f.carrier_name ORDER BY billed_inr DESC""", (*fp, p["quarter"]))
     return out
 
 
 def price_position(con, region=None):
     if not _has_table(con, "fact_competitor_price"):
         return None
-    cities = REGION_CITIES.get(region) if region else None
+    cities, note = _price_cities(region)
     cc = f" AND city IN ({','.join('?' * len(cities))})" if cities else ""
     cp = cities or ()
     grid = _rows(con, f"""SELECT city, category, COUNT(*) AS listings,
@@ -269,7 +297,8 @@ def price_position(con, region=None):
         ORDER BY gap_vs_mrp_pct DESC LIMIT 15""", cp)
     match = _rows(con, "SELECT match_confidence, COUNT(*) AS listings FROM fact_competitor_price GROUP BY 1")
     run = _rows(con, "SELECT run_at, listings, unpriced, requests FROM scrape_run ORDER BY run_at DESC LIMIT 1")
-    return {"grid": grid, "above_mrp": above, "match_quality": match, "scrape": run[0] if run else None}
+    return {"grid": grid, "above_mrp": above, "match_quality": match, "scrape": run[0] if run else None,
+            "note": note}
 
 
 def dq(con):
@@ -334,7 +363,7 @@ def alerts(con, region=None, as_of=C.AS_OF_DATE):
                     "ask": "Temperature excursions per hundred chilled deliveries, by month."})
     # 4. Shelf prices above MRP.
     if _has_table(con, "fact_competitor_price"):
-        cities = REGION_CITIES.get(region) if region else None
+        cities, _ = _price_cities(region)
         if not region or cities:
             cc = f" AND city IN ({','.join('?' * len(cities))})" if cities else ""
             r = _rows(con, f"""SELECT COUNT(*) n, COUNT(DISTINCT retailer) rt FROM fact_competitor_price
@@ -346,15 +375,17 @@ def alerts(con, region=None, as_of=C.AS_OF_DATE):
                             "detail": "Selling above MRP is a Legal Metrology issue; check with key accounts.",
                             "ask": "Which retailers and cities are selling our SKUs above MRP?"})
     # 5. Carriers billing temperature-controlled loads they cannot carry.
-    if _has_table(con, "fact_freight_invoice"):
-        r = _rows(con, """SELECT SUM(reefer_claim_by_non_reefer_carrier) n,
-              SUM(CASE WHEN reefer_claim_by_non_reefer_carrier = 1 THEN billed_inr END) v,
-              SUM(CASE WHEN status = 'DISPUTED' THEN billed_inr END) d, SUM(billed_inr) t
-            FROM fact_freight_invoice WHERE fiscal_quarter = ?""", (p["quarter"],))[0]
+    if _has_table(con, "fact_freight_invoice") and (not region or _has_table(con, "freight_region_share")):
+        frm, w, fp = _freight_from(region)
+        r = _rows(con, f"""SELECT SUM(f.reefer_claim_by_non_reefer_carrier * {w}) n,
+              SUM(CASE WHEN f.reefer_claim_by_non_reefer_carrier = 1 THEN f.billed_inr * {w} END) v,
+              SUM(CASE WHEN f.status = 'DISPUTED' THEN f.billed_inr * {w} END) d, SUM(f.billed_inr * {w}) t
+            FROM {frm} WHERE f.fiscal_quarter = ?""", (*fp, p["quarter"]))[0]
         if r["n"]:
+            share = " (this region's allocated share)" if region else ""
             out.append({"severity": "medium", "area": "Money",
-                        "headline": f"{r['n']} invoices this quarter bill temperature-controlled freight "
-                                    f"from non-reefer carriers (Rs {r['v'] / 1e5:,.1f} lakh)",
+                        "headline": f"{r['n']:,.0f} invoices this quarter bill temperature-controlled freight "
+                                    f"from non-reefer carriers (Rs {r['v'] / 1e5:,.1f} lakh){share}",
                         "detail": f"Disputed invoices: Rs {r['d'] / 1e7:,.2f} crore of Rs "
                                   f"{r['t'] / 1e7:,.2f} crore billed.",
                         "ask": "Which carriers bill temperature-controlled freight without reefer capability?"})
