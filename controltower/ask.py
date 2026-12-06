@@ -30,6 +30,8 @@ CURATED_TABLES = {
     "fact_return": "One row per credit note line. return_qty is already absolute.",
     "fact_inventory": "Weekly (Monday) warehouse x SKU x batch stock with recomputed days_to_expiry.",
     "fact_freight_invoice": "Carrier freight invoices from the partner API, in INR (converted from paise).",
+    "freight_region_share": "Share of each warehouse's delivered cases going to each region, per fiscal quarter "
+                            "(used to allocate freight to regions).",
     "fact_competitor_price": "BazaarPulse shelf prices (latest observation) matched to Kestrel SKUs.",
     "dim_outlet": "Outlets. is_reportable=0 for test and soft-deleted outlets.",
     "dim_product": "SKUs (current state). mrp_inr is today's MRP.",
@@ -67,6 +69,10 @@ Business definitions (use exactly these; the dashboard does):
   fact_order.dispatch_value_inr (or fact_order_line.delivered_value_inr) for delivered orders.
 - Freight cost per delivered case = SUM(fact_freight_invoice.billed_inr) / SUM(fact_order.delivered_cases)
   for the same warehouse and fiscal_quarter. Invoice route_code is unreliable; do not use it.
+  The denominator is ALL delivered cases (delivery_id IS NOT NULL), not only reportable outlets:
+  freight was paid for every delivery.
+  Invoices carry no region. Regional freight = SUM(billed_inr * freight_region_share.share) joined on
+  fiscal_quarter and warehouse_code for that region_code; say it is an allocation, not a measured cost.
   deliveries' fuel cost is driver-entered and is NOT freight cost.
 - Price position: fact_competitor_price.gap_vs_mrp_pct = (shelf price - Kestrel MRP)/MRP. Only rows with
   product_id IS NOT NULL are matched. Shelf price above MRP is a compliance flag in India.
@@ -100,9 +106,47 @@ def _authorizer(action, arg1, arg2, db, trigger):
     return sqlite3.SQLITE_DENY
 
 
-def readonly_connection(path=None) -> sqlite3.Connection:
+class _Connection(sqlite3.Connection):
+    authorizer = staticmethod(_authorizer)
+
+
+def _region_filters(region: str) -> dict:
+    """Row filter per table for a regional manager. Values are inlined into TEMP VIEWs, so the
+    region must already be validated (it is: app.py only accepts the five known codes)."""
+    from .metrics import REGION_CITIES
+    if not re.fullmatch(r"[A-Z]{3}", region or ""):
+        raise ValueError(f"bad region {region!r}")
+    by_region = f"region_code = '{region}'"
+    filters = {t: by_region for t in ("fact_order", "fact_order_line", "fact_return", "dim_outlet",
+                                      "freight_region_share")}
+    filters["fact_inventory"] = (f"warehouse_code IN (SELECT warehouse_code FROM main.dim_warehouse "
+                                 f"WHERE region_code = '{region}')")
+    cities = REGION_CITIES.get(region)
+    if cities:
+        filters["fact_competitor_price"] = "city IN (" + ",".join(f"'{c}'" for c in cities) + ")"
+    return filters
+
+
+def readonly_connection(path=None, region=None) -> sqlite3.Connection:
+    """Read-only connection. With a region, every region-bearing table is replaced by a TEMP VIEW
+    of that region's rows (TEMP shadows MAIN for unqualified names), and the authorizer refuses
+    direct reads of the underlying main tables, so `main.fact_order` cannot bypass the view."""
     path = path or C.ANALYTICS_DB
-    con = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, check_same_thread=False)
+    con = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, check_same_thread=False,
+                          factory=_Connection)
+    if region:
+        filters = _region_filters(region)
+        existing = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        filters = {t: w for t, w in filters.items() if t in existing}
+        for t, where in filters.items():
+            con.execute(f"CREATE TEMP VIEW {t} AS SELECT * FROM main.{t} WHERE {where}")
+        guarded = set(filters)
+
+        def scoped(action, arg1, arg2, db, trigger):
+            if action == sqlite3.SQLITE_READ and db == "main" and arg1 in guarded and trigger is None:
+                return sqlite3.SQLITE_DENY
+            return _authorizer(action, arg1, arg2, db, trigger)
+        con.authorizer = scoped
     return con
 
 
@@ -113,7 +157,7 @@ def run_sql(con: sqlite3.Connection, sql: str, max_rows=C.ASK_MAX_ROWS, timeout_
     if not re.match(r"(?is)^\s*(select|with)\b", sql):
         return {"error": "Only SELECT queries are allowed."}
     deadline = time.time() + timeout_s
-    con.set_authorizer(_authorizer)
+    con.set_authorizer(getattr(con, "authorizer", _authorizer))
     con.set_progress_handler(lambda: 1 if time.time() > deadline else 0, 10_000)
     try:
         cur = con.execute(sql)
@@ -186,14 +230,19 @@ def llm_available() -> bool:
     return _client() is not None
 
 
-def ask_llm(con, question: str, region=None) -> dict:
+def ask_llm(con, question: str, region=None, locked=False) -> dict:
     import anthropic
     client = _client()
     system = SYSTEM_TEMPLATE.format(definitions=_definitions(), schema=schema_text(con))
     q = question.strip()
     if region:
-        q += (f"\n\n(The user is the regional manager for region_code = '{region}'. Restrict every "
-              f"query to that region unless the question explicitly compares regions.)")
+        if locked:
+            q += (f"\n\n(The user is the regional manager for region_code = '{region}' and may only see "
+                  f"that region. The tables are already filtered to it: query them by their plain names "
+                  f"(never main.<table>); other regions are not visible, so say so if asked for them.)")
+        else:
+            q += (f"\n\n(The user is viewing region_code = '{region}'. Restrict every "
+                  f"query to that region unless the question explicitly compares regions.)")
     messages = [{"role": "user", "content": q}]
     trail, calls = [], 0
     t0 = time.time()
@@ -366,9 +415,9 @@ def ask_offline(con, question: str, region=None) -> dict:
         "trail": [{"purpose": best["question"], "sql": best["sql"], **res}]}
 
 
-def ask(con, question: str, region=None) -> dict:
+def ask(con, question: str, region=None, locked=False) -> dict:
     if not question or len(question) > 1000:
         return {"mode": "error", "answer": "Please ask a question under 1000 characters.", "trail": []}
     if llm_available():
-        return ask_llm(con, question, region)
+        return ask_llm(con, question, region, locked)
     return ask_offline(con, question, region)

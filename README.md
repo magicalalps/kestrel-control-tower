@@ -41,11 +41,28 @@ Without a key the box still works in **offline mode**: it maps the question to t
 nine vetted queries (the sample questions from the brief) and shows the result. The header shows
 which mode is running. The model is `claude-opus-5-5` by default (`CT_LLM_MODEL` to change it).
 
-### Regional managers
+### Signing in and regional views
 
-Pick a region in the header, or share a link such as `http://localhost:8000/?region=WST`. Every
-panel, alert and ask-anything answer is then scoped to that region. Freight stays network-wide
-because carrier invoices carry a warehouse, not an outlet region.
+The page opens on a sign-in screen. Pick your name:
+
+| Who | Sees | Password |
+|---|---|---|
+| Regional managers (West, South, North, East, Central) | their own region only | none |
+| Divya Raghavan, Head of Supply Chain Operations | all India, any region | `raghavan` |
+| Rakesh Menon, National Sales Manager | all India, any region | `menon` |
+
+The server enforces the region, not just the page: a regional manager asking for another
+region gets a 403. In the ask box, Claude's SQL runs against tables already filtered to the
+manager's region, so it cannot read other regions even if asked to. National users can switch
+regions in the header or share a link such as `http://localhost:8000/?region=WST`.
+
+Two things in a region view are labelled as such:
+
+- **Freight is allocated.** Invoices carry a warehouse, not a region, and every warehouse ships to
+  every region. Each warehouse's quarterly bill is split by the cases it delivered to each region;
+  the five regions add up to the all-India total.
+- **East and Central have no BazaarPulse cities**, so their price panel shows all-India prices
+  with a banner saying so.
 
 ## Running pieces individually
 
@@ -69,6 +86,8 @@ because carrier invoices carry a warehouse, not an outlet region.
 | `PARTNER_API_URL`, `PARTNER_API_KEY` | `http://localhost:8088`, pack key | Carrier billing API |
 | `ANTHROPIC_API_KEY` | unset | Turns on free-form ask-anything |
 | `CT_LLM_MODEL` | `claude-opus-5-5` | Model for ask-anything |
+| `CT_PASSWORDS` | surnames | Override national users' passwords, e.g. `divya:...,rakesh:...` |
+| `CT_SECRET` | random per start | Session signing key; set it to keep people signed in across restarts |
 
 Business thresholds (on-time grace, in-full tolerance, near-expiry window) are in
 `controltower/config.py`.
@@ -84,7 +103,8 @@ controltower/
   match.py      listing title -> Kestrel SKU
   freight.py    partner API client (retry, backoff, resumable cursor walk) + leakage flags
   metrics.py    every number on the dashboard
-  ask.py        Claude with a read-only run_sql tool; offline vetted queries
+  ask.py        Claude with a read-only run_sql tool (region-locked for managers); offline vetted queries
+  auth.py       sign-in: who sees which region, signed session cookie
   app.py        FastAPI: dashboard + JSON API
   static/       the dashboard (plain HTML/JS/CSS, no build step)
 tests/          unit tests + checks against the built database

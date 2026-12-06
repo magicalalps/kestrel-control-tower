@@ -82,3 +82,21 @@ svg text { fill: var(--muted); font-size: 11px; }
 .legend i { display: inline-block; width: 14px; height: 3px; vertical-align: middle; margin-right: 5px; }
 footer { text-align: center; padding: 20px 16px 30px; }
 .spin { color: var(--muted); }
+
+/* sign-in */
+body.signed-out > header, body.signed-out > main, body.signed-out > footer { display: none; }
+.login { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px; }
+.login form { width: 100%; max-width: 380px; display: flex; flex-direction: column; gap: 12px; padding: 22px; }
+.login h1 { font-size: 19px; margin: 0; }
+.login p { margin: 0; }
+.login label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+.login select, .login input { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--surface); }
+.login button[type=submit] { padding: 9px 16px; border: 0; border-radius: 6px; background: var(--accent);
+  color: #fff; cursor: pointer; }
+.who { font-size: 12px; color: var(--muted); }
+select:disabled { opacity: 1; cursor: not-allowed; }
+.banner { margin: 0 0 10px; padding: 8px 10px; border-radius: 6px; background: var(--warn-bg); color: var(--warn);
+  font-size: 13px; }
+
+[hidden] { display: none !important; }

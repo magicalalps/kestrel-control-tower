@@ -7,6 +7,16 @@
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
+<div id="login" class="login" hidden>
+  <form id="loginform" class="card">
+    <h1>Kestrel Control Tower</h1>
+    <p class="muted">Regional managers: pick your name to open your region. National views need a password.</p>
+    <label>Name <select id="luser" required></select></label>
+    <label id="lpassrow">Password <input id="lpass" type="password" autocomplete="current-password"></label>
+    <button type="submit">Sign in</button>
+    <p id="lerr" class="sev-high" hidden></p>
+  </form>
+</div>
 <header class="top">
   <div class="brand">
     <strong>Kestrel Control Tower</strong>
@@ -22,6 +32,7 @@
       <button data-p="week">Week</button>
     </div>
     <span id="sources" class="sources"></span>
+    <span class="who"><span id="whoami"></span> <button id="logout" class="linkbtn" type="button">Sign out</button></span>
   </div>
 </header>
 

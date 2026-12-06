@@ -8,7 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from controltower import config as C  # noqa: E402
-from controltower import freight, scrape  # noqa: E402
+from controltower import auth, freight, metrics, scrape  # noqa: E402
 from controltower.ask import readonly_connection, run_sql  # noqa: E402
 from controltower.match import normalise  # noqa: E402
 from controltower.metrics import periods  # noqa: E402
@@ -203,6 +203,64 @@ class TestBuiltDatabase(unittest.TestCase):
 
     def test_every_delivery_kept(self):
         self.assertEqual(self.q("SELECT COUNT(*) FROM fact_order WHERE delivery_id IS NOT NULL")[0], 76889)
+
+
+class TestSessions(unittest.TestCase):
+    def test_token_round_trip_and_tamper(self):
+        t = auth.make_token("wst")
+        self.assertEqual(auth.read_token(t), "wst")
+        forged = auth.base64.urlsafe_b64encode(
+            auth.base64.urlsafe_b64decode(t).replace(b"wst", b"divya")).decode()
+        self.assertIsNone(auth.read_token(forged))
+        self.assertIsNone(auth.read_token("garbage"))
+
+    def test_token_expires(self):
+        t = auth.make_token("wst", now=0)
+        self.assertIsNone(auth.read_token(t))
+
+
+@unittest.skipUnless(C.ANALYTICS_DB.exists(), "build the analytics DB first")
+class TestRegionAccess(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.con = readonly_connection()
+
+    def test_regional_managers_need_no_password_national_users_do(self):
+        self.assertEqual(auth.check_login(self.con, "wst", None)["region"], "WST")
+        self.assertEqual(auth.check_login(self.con, "est", "")["region"], "EST")
+        self.assertIsNone(auth.check_login(self.con, "divya", "raghavan")["region"])
+        self.assertIsNone(auth.check_login(self.con, "divya", None))
+        self.assertIsNone(auth.check_login(self.con, "divya", "Raghavan"))
+        self.assertIsNone(auth.check_login(self.con, "rakesh", "raghavan"))
+        self.assertIsNotNone(auth.check_login(self.con, "rakesh", "menon"))
+        self.assertIsNone(auth.check_login(self.con, "nobody", None))
+
+    def test_scoped_sql_cannot_see_other_regions(self):
+        con = readonly_connection(region="STH")
+        self.assertEqual(run_sql(con, "SELECT DISTINCT region_code FROM fact_order")["rows"], [["STH"]])
+        self.assertEqual(run_sql(con, "SELECT DISTINCT region_code FROM fact_order_line")["rows"], [["STH"]])
+        self.assertEqual(run_sql(con, "SELECT DISTINCT region_code FROM dim_outlet")["rows"], [["STH"]])
+        for bypass in ("SELECT COUNT(*) FROM main.fact_order",
+                       "WITH x AS (SELECT * FROM main.fact_return) SELECT COUNT(*) FROM x",
+                       "SELECT COUNT(*) FROM (SELECT * FROM main.dim_outlet)"):
+            self.assertIn("error", run_sql(con, bypass), bypass)
+
+    @unittest.skipUnless(freight and C.ANALYTICS_DB.exists(), "needs freight")
+    def test_freight_allocation_adds_up(self):
+        if not self.con.execute("SELECT 1 FROM sqlite_master WHERE name = 'freight_region_share'").fetchone():
+            self.skipTest("freight not loaded")
+        q = metrics.periods()["quarter"]
+        total = self.con.execute("SELECT SUM(billed_inr) FROM fact_freight_invoice WHERE fiscal_quarter = ?",
+                                 (q,)).fetchone()[0]
+        parts = sum(sum(r["billed_inr"] for r in metrics.money(self.con, reg)["freight_by_warehouse"])
+                    for reg in ("WST", "STH", "NTH", "EST", "CEN"))
+        self.assertAlmostEqual(parts / total, 1.0, places=4)
+
+    def test_uncovered_region_price_is_labelled(self):
+        self.assertIsNone(metrics.price_position(self.con, "WST")["note"])
+        p = metrics.price_position(self.con, "EST")
+        if p:
+            self.assertIn("all-India", p["note"])
 
 
 if __name__ == "__main__":

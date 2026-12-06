@@ -16,8 +16,43 @@ function inr(v) {
 
 async function getJSON(url, opts) {
   const r = await fetch(url, opts);
-  if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+  if (r.status === 401 && !url.startsWith("/api/login")) { showLogin(); throw new Error("Sign in required"); }
+  if (!r.ok) {
+    let msg = await r.text();
+    try { msg = JSON.parse(msg).detail || msg; } catch (_) { /* plain text */ }
+    throw new Error(msg);
+  }
   return r.json();
+}
+
+/* ---------- sign-in ---------- */
+let loginShown = false;
+async function showLogin() {
+  if (loginShown) return;
+  loginShown = true;
+  document.body.classList.add("signed-out");
+  $("#login").hidden = false;
+  const users = await (await fetch("/api/users")).json();
+  $("#luser").innerHTML = users.map((u) =>
+    `<option value="${esc(u.id)}" data-pw="${u.needs_password ? 1 : 0}">${esc(u.name)} (${esc(u.role)})</option>`).join("");
+  const sync = () => {
+    const pw = $("#luser").selectedOptions[0]?.dataset.pw === "1";
+    $("#lpassrow").hidden = !pw; $("#lpass").required = pw; if (!pw) $("#lpass").value = "";
+  };
+  $("#luser").addEventListener("change", sync); sync();
+}
+
+async function doLogin(e) {
+  e.preventDefault();
+  $("#lerr").hidden = true;
+  try {
+    await getJSON("/api/login", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ user: $("#luser").value, password: $("#lpass").value || null }) });
+    const u = new URL(location); u.searchParams.delete("region");
+    location.replace(u);
+  } catch (err) {
+    $("#lerr").textContent = err.message; $("#lerr").hidden = false;
+  }
 }
 
 /* ---------- generic table ---------- */
@@ -88,18 +123,18 @@ function renderTiles(h) {
       `<span class="muted">sensor &gt;8°C: ${num(c.sensor_over_8c_per_100, 1)}/100</span>`],
     ["Returns % of dispatch", pct(c.returns_pct_of_dispatch, 3),
       `<span class="muted">${inr(c.credit_notes_inr)} credited</span>`],
-    ["Freight ₹ / case", fr && fr.current != null ? `₹${num(fr.current, 0)}` : "–",
+    [fr && fr.allocated ? "Freight ₹ / case (allocated)" : "Freight ₹ / case", fr && fr.current != null ? `₹${num(fr.current, 0)}` : "–",
       fr && fr.ly != null ? delta(fr.current, fr.ly, { goodUp: false, unit: "", d: 0 }) : `<span class="muted">partner API not loaded</span>`],
     ["Near-expiry stock", inr(ne && ne.near_expiry_value_inr),
       `<span class="muted">${pct(ne && ne.near_expiry_pct_of_stock)} of stock · ${esc(ne && ne.snapshot_date)}</span>`],
     ["Shelf price vs MRP", pg && pg.avg_gap_vs_mrp_pct != null ? pct(pg.avg_gap_vs_mrp_pct) : "–",
-      pg && pg.listings ? `<span class="muted">${num(pg.listings)} listings · ${num(pg.listings_above_mrp)} above MRP</span>`
+      pg && pg.listings ? `<span class="muted">${pg.note ? "all-India (no cities in region) · " : ""}${num(pg.listings)} listings · ${num(pg.listings_above_mrp)} above MRP</span>`
         : `<span class="muted">${esc((pg && pg.note) || "BazaarPulse not loaded")}</span>`],
   ];
   $("#tiles").innerHTML = t.map(([k, v, d]) =>
     `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="d">${d}</div></div>`).join("");
   $("#tilenote").innerHTML = `Fill rate shown in cases (how Supply Chain commits) and eaches (how modern trade
-    penalises); they differ because about a fifth of lines are booked in eaches with mixed case packs. Freight is network-wide (invoices carry warehouse, not outlet region).
+    penalises); they differ because about a fifth of lines are booked in eaches with mixed case packs. ${state.region ? "Freight in a region view is allocated: invoices carry a warehouse, not a region, so each warehouse's bill is split by the cases it delivered to each region." : ""}
     Excludes test and soft-deleted outlets.`;
 }
 
@@ -168,7 +203,8 @@ function renderMoney(m) {
     ["warehouse_code", "DC"], ["warehouse_name", "Name"], ["freight_per_case_inr", "₹/case", "num2"],
     ["per_case_ly_inr", "Same qtr LY", "num2"], ["freight_pct_of_dispatch", "% of dispatch", "pct"],
     ["billed_inr", "Billed", "inr"],
-  ]) + `<p class="note">Billed = base + fuel surcharge + detention, from carrier invoices (not driver fuel entries).</p>`
+  ]) + `<p class="note">Billed = base + fuel surcharge + detention, from carrier invoices (not driver fuel entries).${m.freight_allocated
+    ? " Region view: each warehouse's bill is allocated by its share of delivered cases to this region; ₹/case is the warehouse's rate." : ""}</p>`
     : `<p class="muted">Partner API data not loaded. Run the pipeline with the API up.</p>`;
   $("#returns").innerHTML = table(m.returns_by_category, [
     ["category", "Category"], ["credit_value_inr", "Credit notes", "inr"],
@@ -180,7 +216,8 @@ function renderMoney(m) {
     ["surcharge_over_index_inr", "Surcharge above index", "inr"],
     ["reefer_claims_non_reefer_carrier", "Reefer billed, no reefer", "num", (v) => (v > 0 ? "bad" : "")],
     ["invoices_outside_contracted_regions", "Outside contracted regions", "num"],
-  ]) : `<p class="muted">Partner API data not loaded.</p>`;
+  ]) + (m.freight_allocated ? `<p class="note">Region's allocated share of each carrier's invoices (counts are allocated, so not whole invoices).</p>` : "")
+    : `<p class="muted">Partner API data not loaded.</p>`;
 }
 
 function heat(v) {
@@ -198,11 +235,12 @@ function renderPrice(p) {
     return r ? `<td class="heat ${heat(r.avg_gap_pct)}" title="${r.listings} listings, deepest ${r.deepest_gap_pct}%, ${r.above_mrp} above MRP">${pct(r.avg_gap_pct)}</td>` : "<td>–</td>";
   }).join("") + "</tr>").join("");
   const mq = p.match_quality.map((m) => `${m.match_confidence}: ${m.listings}`).join(" · ");
-  $("#price").innerHTML = cities.length ? `<table><thead><tr><th>Category</th>${cities.map((c) => `<th class="n">${esc(c)}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table>
+  const label = p.note ? `<p class="banner">${esc(p.note)}</p>` : "";
+  $("#price").innerHTML = label + (cities.length ? `<table><thead><tr><th>Category</th>${cities.map((c) => `<th class="n">${esc(c)}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table>
     <p class="note">Average (shelf price − MRP) / MRP per city and category, latest observation per listing
     (${esc(p.scrape?.run_at || "")}). Negative = retailers discounting below our MRP. SKU match: ${esc(mq)}.</p>`
-    : `<p class="muted">BazaarPulse does not cover this region's cities.</p>`;
-  $("#abovemrp").innerHTML = table(p.above_mrp, [
+    : `<p class="muted">No BazaarPulse listings.</p>`);
+  $("#abovemrp").innerHTML = label + table(p.above_mrp, [
     ["city", "City"], ["retailer", "Retailer"], ["title", "Listing"], ["sku_code", "SKU"],
     ["shelf_price_inr", "Shelf ₹", "num2"], ["kestrel_mrp_inr", "MRP ₹", "num2"], ["gap_vs_mrp_pct", "Over MRP", "pct", () => "bad"],
   ]);
@@ -292,8 +330,13 @@ async function load() {
 }
 
 async function init() {
+  $("#loginform").addEventListener("submit", doLogin);
+  $("#logout").addEventListener("click", async () => {
+    await fetch("/api/logout", { method: "POST" }); location.replace("/");
+  });
   const m = await getJSON("/api/meta");
   state.meta = m;
+  $("#whoami").textContent = `${m.user.name} · ${m.user.role}`;
   $("#asof").textContent = `data as of ${m.periods.as_of} · built ${m.build.built_at || "?"}`;
   const sel = $("#region");
   m.regions.forEach((r) => sel.insertAdjacentHTML("beforeend",
@@ -309,7 +352,11 @@ async function init() {
   $("#suggest").innerHTML = sugg.slice(0, 5).map((q) => `<button class="chip" data-ask="${esc(q)}">${esc(q)}</button>`).join("");
 
   const params = new URLSearchParams(location.search);
-  if (params.get("region")) { state.region = params.get("region").toUpperCase(); sel.value = state.region; }
+  if (m.user.region) {
+    // Regional manager: locked to their region (the server enforces this too).
+    sel.querySelector('option[value=""]').remove();
+    state.region = m.user.region; sel.value = state.region; sel.disabled = true;
+  } else if (params.get("region")) { state.region = params.get("region").toUpperCase(); sel.value = state.region; }
 
   sel.addEventListener("change", () => {
     state.region = sel.value;
@@ -338,4 +385,4 @@ async function init() {
   await load();
   renderDQ();
 }
-init().catch((e) => { $("#alerts").innerHTML = `<p class="sev-high">${esc(e.message)}</p>`; });
+init().catch((e) => { if (!loginShown) $("#alerts").innerHTML = `<p class="sev-high">${esc(e.message)}</p>`; });
