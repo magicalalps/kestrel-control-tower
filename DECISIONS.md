@@ -34,7 +34,7 @@ One web page with a data pipeline behind it.
 | **Freight per case** | (base + fuel surcharge + detention) ÷ delivered cases, by warehouse and quarter. Invoices have no region and their route codes don't match the route master, so nothing is split by route. Region views split each warehouse's bill by the cases it delivered to each region, and say so. Driver fuel entries are never used as cost. |
 
 **Data clean-up.** Excluded test and soft-deleted outlets. Recomputed PARTNER_API net value (it is inflated ×1.085). Made negative credit-note quantities positive. Recomputed near-expiry, because `ageing_bucket` is wrong.
-**Shown, not fixed:** 2,493 orders after the outlet closed, credit notes priced per unit on CASE returns, discontinued SKUs still being ordered. All 24 issues are in the register with counts.
+**Shown, not fixed:** 2,493 orders after the outlet closed, credit notes worth only ~8% of the goods returned (so returns look like 0.04% of dispatch when goods returned are ~0.55%), discontinued SKUs still being ordered. All 24 issues are in the register with counts.
 
 ## Findings worth a conversation
 

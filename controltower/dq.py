@@ -101,13 +101,16 @@ CHECKS = [
      "SELECT COUNT(*) FROM src.returns_credit_notes r JOIN src.order_lines ol USING(order_line_id) "
      "WHERE ABS(r.return_qty) > ol.delivered_qty",
      "Kept; flagged for finance."),
-    ("DQ20", "Returns", "medium",
-     "Credit note value looks priced per consumer unit even when qty_uom = CASE "
-     "(value / (qty x case price) ~ 1/case_pack)",
+    ("DQ20", "Returns", "high",
+     "Credit note value is far below the value of the goods returned (qty x order-line price after "
+     "discount): ~8% overall, median 13% on CASE lines and 1% on EACH lines, the same whatever the "
+     "disposition or status. Count = lines credited at under half the goods value.",
      "SELECT COUNT(*) FROM src.returns_credit_notes r JOIN src.order_lines ol USING(order_line_id) "
-     "WHERE r.qty_uom = 'CASE' AND r.credit_note_value_inr < 0.5 * ABS(r.return_qty) * ol.unit_price_inr",
-     "credit_note_value_inr reported as issued (it is what was credited). Possible under-crediting; "
-     "verify with finance."),
+     "WHERE r.credit_note_value_inr < 0.5 * ABS(r.return_qty) * ol.unit_price_inr "
+     "* (1 - ol.line_discount_pct / 100.0)",
+     "credit_note_value_inr reported as issued (it is what was credited), so returns % of dispatch "
+     "(~0.04%) understates returns by goods value (~0.55%, matching ~0.58% of cases returned). "
+     "Either customers are under-credited or the field is not the credited amount; verify with finance."),
     ("DQ21", "Returns", "low",
      "approval_date never populated (known defect)",
      "SELECT COUNT(*) FROM src.returns_credit_notes WHERE approval_date IS NULL OR approval_date = ''",
