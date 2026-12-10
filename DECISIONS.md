@@ -7,7 +7,7 @@ One web page with a data pipeline behind it.
 - **Pipeline:** builds clean, curated tables from `kestrel_ops.db` (opened read-only), scrapes BazaarPulse, and pulls every carrier invoice from the partner API.
 - **Dashboard:** Q1 against the same quarter last year, a "needs attention" list with numbers, the worst outlets, routes and DCs (fill in cases and eaches side by side), cold chain, freight per case and carrier leakage, shelf price against MRP, and a data-quality register.
 - **Ask box:** Claude answers plain-English questions using one read-only SQL tool and the same metric definitions as the dashboard. Every answer shows the SQL it ran.
-- **Sign-in:** each regional manager sees only their own region. The server and the ask box's SQL both enforce this.
+- **Sign-in:** each regional manager sees only their own region's data, with the all-India figure beside each headline tile for comparison (never another region's). The server and the ask box's SQL both enforce this.
 
 ## What I chose not to build
 

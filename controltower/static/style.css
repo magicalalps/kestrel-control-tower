@@ -41,6 +41,7 @@ h2 { font-size: 17px; margin: 0 0 10px; } h3 { font-size: 14px; margin: 0 0 8px;
 .tile .k { font-size: 12px; color: var(--muted); }
 .tile .v { font-size: 24px; font-weight: 650; margin: 2px 0; font-variant-numeric: tabular-nums; }
 .tile .d { font-size: 12px; }
+.tile .d.nat { margin-top: 3px; padding-top: 3px; border-top: 1px dashed var(--line); }
 .up { color: var(--good); } .down { color: var(--bad); } .flat { color: var(--muted); }
 .note { font-size: 12px; color: var(--muted); margin: 8px 0 0; }
 .alerts { display: grid; gap: 8px; }

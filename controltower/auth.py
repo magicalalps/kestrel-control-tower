@@ -3,7 +3,8 @@
 Who can sign in:
   * National users (see all regions): Divya Raghavan (Head of Supply Chain Operations) and
     Rakesh Menon (National Sales Manager), from the brief.
-  * One regional manager per region, read from dim_region. They only ever see their region.
+  * One regional manager per region, read from dim_region. They only ever see their region
+    (plus all-India totals on the headline tiles for comparison; never another region).
 
 Regional managers sign in by choosing their name; no password. They can only ever see their own
 region, so picking a name grants nothing beyond that region. National users (all regions) need a

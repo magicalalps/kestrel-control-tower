@@ -47,7 +47,7 @@ The page opens on a sign-in screen. Pick your name:
 
 | Who | Sees | Password |
 |---|---|---|
-| Regional managers (West, South, North, East, Central) | their own region only | none |
+| Regional managers (West, South, North, East, Central) | their own region only, with all-India figures beside the headline tiles | none |
 | Divya Raghavan, Head of Supply Chain Operations | all India, any region | `raghavan` |
 | Rakesh Menon, National Sales Manager | all India, any region | `menon` |
 

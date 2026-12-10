@@ -93,33 +93,45 @@ SERVICE_COLS = """
   ROUND(100.0 * AVG(otif), 1) AS otif_pct"""
 
 
-def headline(con, region=None, as_of=C.AS_OF_DATE):
-    """The board's Q1 tile row: this fiscal quarter vs previous and same quarter last year."""
-    p = periods(as_of)
+def _quarter_kpis(con, fq, region=None):
+    """Service, cold-chain and money tile values for one fiscal quarter."""
     rc, rp = _region_clause(region)
-    out = {}
-    for key in ("quarter", "prev_quarter", "ly_quarter"):
-        fq = p[key]
-        svc = _rows(con, f"SELECT {SERVICE_COLS} FROM fact_order WHERE in_fill_scope = 1 "
-                         f"AND outlet_reportable = 1 AND fiscal_quarter = ?{rc}", (fq, *rp))[0]
-        cold = _rows(con, f"""SELECT COUNT(*) AS chilled_deliveries,
-              ROUND(100.0 * SUM(temperature_excursion_flag) / NULLIF(COUNT(*),0), 2) AS excursions_per_100,
-              ROUND(100.0 * SUM(max_temp_celsius > {C.CHILLED_MAX_TEMP_C}) / NULLIF(COUNT(*),0), 2) AS sensor_over_8c_per_100,
-              ROUND(100.0 * SUM(is_reefer = 0) / NULLIF(COUNT(*),0), 1) AS chilled_on_non_reefer_pct
-            FROM fact_order WHERE has_chilled = 1 AND delivery_id IS NOT NULL
-              AND outlet_reportable = 1 AND fiscal_quarter = ?{rc}""", (fq, *rp))[0]
-        money = _rows(con, f"""SELECT
-              (SELECT SUM(dispatch_value_inr) FROM fact_order WHERE delivery_id IS NOT NULL
-                 AND outlet_reportable = 1 AND fiscal_quarter = ?{rc}) AS dispatch_value_inr,
-              (SELECT SUM(credit_note_value_inr) FROM fact_return WHERE status <> 'REJECTED'
-                 AND outlet_reportable = 1 AND fiscal_quarter = ?{rc}) AS credit_notes_inr""",
-                      (fq, *rp, fq, *rp))[0]
-        dv, cn = money["dispatch_value_inr"] or 0, money["credit_notes_inr"] or 0
-        money["returns_pct_of_dispatch"] = round(100 * cn / dv, 3) if dv else None
-        out[key] = {"fiscal_quarter": fq, **svc, **cold, **money}
+    svc = _rows(con, f"SELECT {SERVICE_COLS} FROM fact_order WHERE in_fill_scope = 1 "
+                     f"AND outlet_reportable = 1 AND fiscal_quarter = ?{rc}", (fq, *rp))[0]
+    cold = _rows(con, f"""SELECT COUNT(*) AS chilled_deliveries,
+          ROUND(100.0 * SUM(temperature_excursion_flag) / NULLIF(COUNT(*),0), 2) AS excursions_per_100,
+          ROUND(100.0 * SUM(max_temp_celsius > {C.CHILLED_MAX_TEMP_C}) / NULLIF(COUNT(*),0), 2) AS sensor_over_8c_per_100,
+          ROUND(100.0 * SUM(is_reefer = 0) / NULLIF(COUNT(*),0), 1) AS chilled_on_non_reefer_pct
+        FROM fact_order WHERE has_chilled = 1 AND delivery_id IS NOT NULL
+          AND outlet_reportable = 1 AND fiscal_quarter = ?{rc}""", (fq, *rp))[0]
+    money = _rows(con, f"""SELECT
+          (SELECT SUM(dispatch_value_inr) FROM fact_order WHERE delivery_id IS NOT NULL
+             AND outlet_reportable = 1 AND fiscal_quarter = ?{rc}) AS dispatch_value_inr,
+          (SELECT SUM(credit_note_value_inr) FROM fact_return WHERE status <> 'REJECTED'
+             AND outlet_reportable = 1 AND fiscal_quarter = ?{rc}) AS credit_notes_inr""",
+                  (fq, *rp, fq, *rp))[0]
+    dv, cn = money["dispatch_value_inr"] or 0, money["credit_notes_inr"] or 0
+    money["returns_pct_of_dispatch"] = round(100 * cn / dv, 3) if dv else None
+    return {"fiscal_quarter": fq, **svc, **cold, **money}
+
+
+def headline(con, region=None, as_of=C.AS_OF_DATE):
+    """The board's Q1 tile row: this fiscal quarter vs previous and same quarter last year.
+    In a region view, `national` carries the all-India values for the same tiles, so a regional
+    manager can see whether they are above or below the network. These are network-wide
+    aggregates only; no other region's figures are exposed."""
+    p = periods(as_of)
+    out = {key: _quarter_kpis(con, p[key], region) for key in ("quarter", "prev_quarter", "ly_quarter")}
     out["freight_per_case"] = freight_per_case_total(con, p["quarter"], p["ly_quarter"], region)
     out["near_expiry"] = near_expiry_latest(con, region)
     out["price_gap"] = price_gap_summary(con, region)
+    out["national"] = None
+    if region:
+        fr = freight_per_case_total(con, p["quarter"], p["ly_quarter"])
+        out["national"] = {**_quarter_kpis(con, p["quarter"]),
+                           "freight_per_case": fr["current"] if fr else None,
+                           "near_expiry": near_expiry_latest(con),
+                           "price_gap": price_gap_summary(con)}
     return {"periods": p, "region": region, **out}
 
 

@@ -256,6 +256,14 @@ class TestRegionAccess(unittest.TestCase):
                     for reg in ("WST", "STH", "NTH", "EST", "CEN"))
         self.assertAlmostEqual(parts / total, 1.0, places=4)
 
+    def test_region_headline_carries_all_india_comparison(self):
+        self.assertIsNone(metrics.headline(self.con)["national"])
+        nat = metrics.headline(self.con)["quarter"]
+        reg = metrics.headline(self.con, "WST")
+        self.assertLess(reg["quarter"]["orders"], nat["orders"])
+        self.assertEqual(reg["national"]["orders"], nat["orders"])
+        self.assertEqual(reg["national"]["fill_cases_pct"], nat["fill_cases_pct"])
+
     def test_uncovered_region_price_is_labelled(self):
         self.assertIsNone(metrics.price_position(self.con, "WST")["note"])
         p = metrics.price_position(self.con, "EST")

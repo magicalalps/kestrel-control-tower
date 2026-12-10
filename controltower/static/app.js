@@ -111,28 +111,50 @@ function delta(cur, ly, { goodUp = true, unit = "pt", d = 1 } = {}) {
   return `<span class="${cls}">${sign}${diff.toFixed(d)}${unit}</span> <span class="muted">vs same qtr LY</span>`;
 }
 
+// Region view only: the all-India value for the same tile and the region's gap to it.
+function vsIndia(cur, nat, { goodUp = true, fmt = (v) => pct(v), unit = "pt", d = 1 } = {}) {
+  if (cur == null || nat == null) return "";
+  const diff = cur - nat;
+  const cls = Math.abs(diff) < 10 ** -d ? "flat" : (diff > 0) === goodUp ? "up" : "down";
+  const sign = diff > 0 ? "+" : "";
+  return `<span class="muted">All India ${fmt(nat)}</span> <span class="${cls}">(${sign}${diff.toFixed(d)}${unit})</span>`;
+}
+
 function renderTiles(h) {
   const c = h.quarter, ly = h.ly_quarter, fr = h.freight_per_case, ne = h.near_expiry, pg = h.price_gap;
+  const n = h.national;  // all-India values, present only in a region view
   $("#qtitle").textContent = `${h.periods.quarter_label}${state.region ? " · " + regionName(state.region) : " · All India"}`;
   const t = [
-    ["Case fill rate", pct(c.fill_cases_pct), delta(c.fill_cases_pct, ly.fill_cases_pct)],
-    ["Each fill rate", pct(c.fill_eaches_pct), delta(c.fill_eaches_pct, ly.fill_eaches_pct)],
-    ["On time (≤60 min late)", pct(c.on_time_pct), delta(c.on_time_pct, ly.on_time_pct)],
-    ["OTIF", pct(c.otif_pct), `<span class="muted">every order line ships short</span>`],
+    ["Case fill rate", pct(c.fill_cases_pct), delta(c.fill_cases_pct, ly.fill_cases_pct),
+      n && vsIndia(c.fill_cases_pct, n.fill_cases_pct)],
+    ["Each fill rate", pct(c.fill_eaches_pct), delta(c.fill_eaches_pct, ly.fill_eaches_pct),
+      n && vsIndia(c.fill_eaches_pct, n.fill_eaches_pct)],
+    ["On time (≤60 min late)", pct(c.on_time_pct), delta(c.on_time_pct, ly.on_time_pct),
+      n && vsIndia(c.on_time_pct, n.on_time_pct)],
+    ["OTIF", pct(c.otif_pct), `<span class="muted">every order line ships short</span>`,
+      n && vsIndia(c.otif_pct, n.otif_pct)],
     ["Excursions /100 chilled", num(c.excursions_per_100, 2),
-      `<span class="muted">sensor &gt;8°C: ${num(c.sensor_over_8c_per_100, 1)}/100</span>`],
+      `<span class="muted">sensor &gt;8°C: ${num(c.sensor_over_8c_per_100, 1)}/100</span>`,
+      n && vsIndia(c.excursions_per_100, n.excursions_per_100, { goodUp: false, fmt: (v) => num(v, 2), unit: "", d: 2 })],
     ["Returns % of dispatch", pct(c.returns_pct_of_dispatch, 3),
-      `<span class="muted">${inr(c.credit_notes_inr)} credited</span>`],
+      `<span class="muted">${inr(c.credit_notes_inr)} credited</span>`,
+      n && vsIndia(c.returns_pct_of_dispatch, n.returns_pct_of_dispatch, { goodUp: false, fmt: (v) => pct(v, 3), d: 3 })],
     [fr && fr.allocated ? "Freight ₹ / case (allocated)" : "Freight ₹ / case", fr && fr.current != null ? `₹${num(fr.current, 0)}` : "–",
-      fr && fr.ly != null ? delta(fr.current, fr.ly, { goodUp: false, unit: "", d: 0 }) : `<span class="muted">partner API not loaded</span>`],
+      fr && fr.ly != null ? delta(fr.current, fr.ly, { goodUp: false, unit: "", d: 0 }) : `<span class="muted">partner API not loaded</span>`,
+      n && vsIndia(fr && fr.current, n.freight_per_case, { goodUp: false, fmt: (v) => `₹${num(v, 0)}`, unit: "", d: 0 })],
     ["Near-expiry stock", inr(ne && ne.near_expiry_value_inr),
-      `<span class="muted">${pct(ne && ne.near_expiry_pct_of_stock)} of stock · ${esc(ne && ne.snapshot_date)}</span>`],
+      `<span class="muted">${pct(ne && ne.near_expiry_pct_of_stock)} of stock · ${esc(ne && ne.snapshot_date)}</span>`,
+      n && n.near_expiry && vsIndia(ne && ne.near_expiry_pct_of_stock, n.near_expiry.near_expiry_pct_of_stock,
+        { goodUp: false, fmt: (v) => `${pct(v)} of stock` })],
     ["Shelf price vs MRP", pg && pg.avg_gap_vs_mrp_pct != null ? pct(pg.avg_gap_vs_mrp_pct) : "–",
       pg && pg.listings ? `<span class="muted">${pg.note ? "all-India (no cities in region) · " : ""}${num(pg.listings)} listings · ${num(pg.listings_above_mrp)} above MRP</span>`
-        : `<span class="muted">${esc((pg && pg.note) || "BazaarPulse not loaded")}</span>`],
+        : `<span class="muted">${esc((pg && pg.note) || "BazaarPulse not loaded")}</span>`,
+      // No comparison when the region has no BazaarPulse cities: it already shows all-India prices.
+      n && n.price_gap && pg && !pg.note && vsIndia(pg.avg_gap_vs_mrp_pct, n.price_gap.avg_gap_vs_mrp_pct, { fmt: (v) => pct(v) })],
   ];
-  $("#tiles").innerHTML = t.map(([k, v, d]) =>
-    `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="d">${d}</div></div>`).join("");
+  $("#tiles").innerHTML = t.map(([k, v, d, nat]) =>
+    `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="d">${d}</div>` +
+    (nat ? `<div class="d nat">${nat}</div>` : "") + `</div>`).join("");
   $("#tilenote").innerHTML = `Fill rate shown in cases (how Supply Chain commits) and eaches (how modern trade
     penalises); they differ because about a fifth of lines are booked in eaches with mixed case packs. ${state.region ? "Freight in a region view is allocated: invoices carry a warehouse, not a region, so each warehouse's bill is split by the cases it delivered to each region." : ""}
     Excludes test and soft-deleted outlets.`;
@@ -248,6 +270,7 @@ function renderPrice(p) {
 
 async function renderDQ() {
   const rows = await getJSON("/api/dq");
+  $("#dqscope").hidden = !state.region;
   $("#dq").innerHTML = table(rows, [
     ["check_id", "ID"], ["area", "Area"], ["severity", "Severity", "text", (v) => "sev-" + v],
     ["description", "Finding"], ["affected_rows", "Rows", "num"], ["treatment", "How it is handled"],
